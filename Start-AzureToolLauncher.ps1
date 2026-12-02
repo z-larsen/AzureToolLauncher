@@ -4,9 +4,10 @@
     Console launcher for ALZ AutoPilot, FinOps Explorer TUI and Azure ResourceTagger.
 .DESCRIPTION
     Uses existing local tool installations. Each tool gets its own PowerShell
-    window. FTKLocal and the synthetic demo are optional; tools retain their own
-    authentication and checks. When several Azure accounts are saved, the FinOps
-    live and FTKLocal windows ask which one to use before the TUI starts.
+    window. FTKLocal, the synthetic demo, and the local customer hub are optional;
+    tools retain their own authentication and checks. When several Azure accounts
+    are saved, the FinOps live, FTKLocal, and local customer hub windows ask which
+    one to use before the TUI starts.
 .PARAMETER ConfigPath
     Local PSD1 configuration. Relative tool paths resolve against this file.
     When omitted and launcher.local.psd1 doesn't exist, launcher.example.psd1 is used.
@@ -21,7 +22,7 @@
 [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSAvoidUsingWriteHost', '', Justification = 'This is an interactive colored console menu; status is intentionally host output.')]
 param(
     [string]$ConfigPath = (Join-Path $PSScriptRoot 'launcher.local.psd1'),
-    [ValidateSet('Menu', 'ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'ResourceTagger')]
+    [ValidateSet('Menu', 'ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'LocalHub', 'ResourceTagger')]
     [string]$Tool = 'Menu',
     [switch]$Check
 )
@@ -34,7 +35,7 @@ function Read-LauncherConfiguration {
     }
     $settings = Import-PowerShellDataFile -LiteralPath $Path -ErrorAction Stop
     $directory = Split-Path ([System.IO.Path]::GetFullPath($Path, $PWD.ProviderPath))
-    $keys = @('ALZScript', 'FinOpsToolkitRoot', 'ResourceTaggerScript', 'FTKLocalScript', 'FinOpsDemoScript')
+    $keys = @('ALZScript', 'FinOpsToolkitRoot', 'ResourceTaggerScript', 'FTKLocalScript', 'FinOpsDemoScript', 'LocalHubScript')
     foreach ($key in $settings.Keys) {
         if ($key -notin $keys) { throw "Unknown configuration key '$key' in $Path." }
         if ($settings[$key] -isnot [string]) { throw "Configuration value '$key' must be a string." }
@@ -54,7 +55,7 @@ function Read-LauncherConfiguration {
 
 function Get-LauncherTarget {
     param(
-        [Parameter(Mandatory)][ValidateSet('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'ResourceTagger')][string]$Tool,
+        [Parameter(Mandatory)][ValidateSet('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'LocalHub', 'ResourceTagger')][string]$Tool,
         [Parameter(Mandatory)][hashtable]$Configuration
     )
 
@@ -63,6 +64,7 @@ function Get-LauncherTarget {
         FinOps { 'FinOpsToolkitRoot' }
         FTKLocal { 'FTKLocalScript' }
         FinOpsDemo { 'FinOpsDemoScript' }
+        LocalHub { 'LocalHubScript' }
         ResourceTagger { 'ResourceTaggerScript' }
     }
     if ([string]::IsNullOrWhiteSpace($Configuration[$key])) {
@@ -70,7 +72,7 @@ function Get-LauncherTarget {
     }
     $target = @{ Script = $Configuration[$key] }
     $required = @()
-    if ($Tool -in @('FinOps', 'FTKLocal')) {
+    if ($Tool -in @('FinOps', 'FTKLocal', 'LocalHub')) {
         $repo = $Configuration.FinOpsToolkitRoot
         if ([string]::IsNullOrWhiteSpace($repo)) { throw 'Set FinOpsToolkitRoot to a standalone TUI download or FinOps toolkit source checkout.' }
         $moduleRoot = Join-Path $repo 'src\powershell'
@@ -92,11 +94,19 @@ function Get-LauncherTarget {
         $required += Join-Path $moduleRoot 'Private\FinOpsMultitool\FinOpsMultitool.psm1'
         $target.ToolkitRoot = $repo
         if ($Tool -eq 'FinOps') { $target.Script = $starter }
+        if ($Tool -eq 'LocalHub') { $target.Starter = $starter }
     }
     if ($Tool -eq 'FTKLocal') {
         $demoRoot = Split-Path $target.Script
         $required += Join-Path $demoRoot 'Start-LocalHubTUI.ps1'
         $required += Join-Path $demoRoot 'Setup-LocalFinOpsHub.ps1'
+    }
+    if ($Tool -eq 'LocalHub') {
+        # Start-LocalHub sets up hubs and loads exports with the scripts beside it.
+        $hubRoot = Split-Path $target.Script
+        $required += Join-Path $hubRoot 'Initialize-LocalHub.ps1'
+        $required += Join-Path $hubRoot 'Repair-FinOpsHubLocalCostPolicy.ps1'
+        $required += Join-Path $hubRoot 'Import-FinOpsHubLocalCsv.ps1'
     }
     if ($Tool -eq 'FinOpsDemo') {
         # The harness runs its own TUI copy; the mocks are what keep it off Azure.
@@ -191,13 +201,48 @@ function Select-LauncherAzureSignIn {
     return $true
 }
 
+function Select-LauncherLocalHubCustomer {
+    # Returns the customer's name, or $null when the user cancels.
+    param([Parameter(Mandatory)][string]$Script)
+
+    # Start-LocalHub knows where customer hubs live, so it lists them.
+    $hubs = @(& $Script -List)
+    Write-Host "`n  --- Local customer hub ---" -ForegroundColor Cyan
+    for ($i = 0; $i -lt $hubs.Count; $i++) { Write-Host ('  [{0}] {1}' -f ($i + 1), $hubs[$i].Customer) }
+    Write-Host '  [N] New customer'
+    Write-Host '  [Q] Cancel'
+    while ($true) {
+        $answer = Read-LauncherChoice '  Select a customer'
+        if ($answer -eq 'Q') { return $null }
+        $number = 0
+        if ([int]::TryParse($answer, [ref]$number) -and $number -ge 1 -and $number -le $hubs.Count) { return [string]$hubs[$number - 1].Customer }
+        if ($answer -eq 'N') { break }
+        Write-Host '  Not a valid choice.' -ForegroundColor Yellow
+    }
+    while ($true) {
+        $answer = Read-LauncherChoice '  Customer name, or Q to cancel'
+        if ($answer -eq 'Q') { return $null }
+        # The same rule Start-LocalHub applies; checking here lets the user try again.
+        if ($answer -match '^[A-Z0-9][A-Z0-9-]{0,39}$') { return $answer.ToLowerInvariant() }
+        Write-Host '  Use up to 40 letters, numbers, and hyphens, starting with a letter or number.' -ForegroundColor Yellow
+    }
+}
+
 function Invoke-LauncherTool {
     param(
-        [Parameter(Mandatory)][ValidateSet('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'ResourceTagger')][string]$Tool,
+        [Parameter(Mandatory)][ValidateSet('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'LocalHub', 'ResourceTagger')][string]$Tool,
         [Parameter(Mandatory)][hashtable]$Target
     )
 
-    if (($Tool -in @('FinOps', 'FTKLocal')) -and -not (Select-LauncherAzureSignIn)) {
+    $customer = $null
+    if ($Tool -eq 'LocalHub') {
+        $customer = Select-LauncherLocalHubCustomer -Script $Target.Script
+        if (-not $customer) {
+            Write-Host '  Cancelled. Nothing was started.' -ForegroundColor Yellow
+            return
+        }
+    }
+    if (($Tool -in @('FinOps', 'FTKLocal', 'LocalHub')) -and -not (Select-LauncherAzureSignIn)) {
         Write-Host '  Cancelled. Nothing was started.' -ForegroundColor Yellow
         return
     }
@@ -223,6 +268,24 @@ function Invoke-LauncherTool {
                     $env:FINOPS_HUB_KUSTO_DB = $oldDatabase
                 }
             }
+            LocalHub {
+                $oldUri = $env:FINOPS_HUB_KUSTO_URI
+                $oldDatabase = $env:FINOPS_HUB_KUSTO_DB
+                try {
+                    # Start-LocalHub points this process at the customer's hub, so the TUI uses it as its data source.
+                    & $Target.Script -Customer $customer -Load
+                    Push-Location -LiteralPath (Split-Path $Target.Starter) -ErrorAction Stop
+                    try {
+                        . $Target.Starter
+                        & $Target.Function
+                    }
+                    finally { Pop-Location }
+                }
+                finally {
+                    $env:FINOPS_HUB_KUSTO_URI = $oldUri
+                    $env:FINOPS_HUB_KUSTO_DB = $oldDatabase
+                }
+            }
             FTKLocal { & $Target.Script -RepoRoot $Target.ToolkitRoot }
             default { & $Target.Script }
         }
@@ -233,7 +296,7 @@ function Invoke-LauncherTool {
 function Start-LauncherWindow {
     [CmdletBinding(SupportsShouldProcess)]
     param(
-        [Parameter(Mandatory)][ValidateSet('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'ResourceTagger')][string]$Tool,
+        [Parameter(Mandatory)][ValidateSet('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'LocalHub', 'ResourceTagger')][string]$Tool,
         [Parameter(Mandatory)][hashtable]$Configuration,
         [Parameter(Mandatory)][string]$ConfigPath,
         [Parameter(Mandatory)][string]$LauncherPath
@@ -286,11 +349,15 @@ function Show-LauncherMenu {
                     Write-Host '      Hub data is synthetic; other scans can query your REAL Azure tenant.' -ForegroundColor Yellow
                     Write-Host '      First run may download images/data and create a local container.'
                     Write-Host '  [3] Synthetic demo (Contoso) - invented data from the demo harness'
+                    Write-Host '  [4] Local customer hub - customer exports loaded into a hub on this computer'
+                    Write-Host '      Cost scans read the loaded exports; other scans query the Azure tenant you select.' -ForegroundColor Yellow
+                    Write-Host '      Needs Docker Desktop. A new customer''s first start takes a few minutes.'
                     Write-Host '  [B] Back'
                     $choice = Read-LauncherChoice '  Select an option'
                     if ($choice -eq '1') { 'FinOps'; break }
                     if ($choice -eq '2') { 'FTKLocal'; break }
                     if ($choice -eq '3') { 'FinOpsDemo'; break }
+                    if ($choice -eq '4') { 'LocalHub'; break }
                     if ($choice -eq 'B') { break }
                     Write-Host '  Not a valid choice.' -ForegroundColor Yellow
                 }
@@ -323,8 +390,8 @@ if (-not $PSBoundParameters.ContainsKey('ConfigPath') -and -not (Test-Path -Lite
 $configuration = Read-LauncherConfiguration -Path $ConfigPath
 if ($Check) {
     $failed = $false
-    $optional = @{ FTKLocal = 'FTKLocalScript'; FinOpsDemo = 'FinOpsDemoScript' }
-    foreach ($name in @('ALZ', 'FinOps', 'ResourceTagger', 'FTKLocal', 'FinOpsDemo')) {
+    $optional = @{ FTKLocal = 'FTKLocalScript'; FinOpsDemo = 'FinOpsDemoScript'; LocalHub = 'LocalHubScript' }
+    foreach ($name in @('ALZ', 'FinOps', 'ResourceTagger', 'FTKLocal', 'FinOpsDemo', 'LocalHub')) {
         if ($optional.ContainsKey($name) -and -not $configuration[$optional[$name]]) {
             [pscustomobject]@{ Tool = $name; Status = 'Optional / not configured'; Detail = '' }
             continue

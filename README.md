@@ -2,7 +2,7 @@
 
 A Windows console menu for existing installations of **ALZ AutoPilot**,
 **FinOps Explorer TUI**, and **Azure ResourceTagger**, with optional
-**FTKLocal** and **synthetic demo** entries under FinOps.
+**FTKLocal**, **synthetic demo**, and **local customer hub** entries under FinOps.
 
 The launcher does not bundle, install, update, or authenticate any of the tools.
 It opens each one in a separate PowerShell window, leaving the menu available.
@@ -80,7 +80,7 @@ script path it runs.
 `-Check` verifies entry-point files and the TUI's core files without launching
 anything. It is **not** a check of Azure access, all dependencies, Docker health,
 or tool compatibility. Missing configured files produce an error; unconfigured
-FTKLocal and synthetic demo entries are optional.
+FTKLocal, synthetic demo, and local customer hub entries are optional.
 
 ## Menu
 
@@ -90,6 +90,7 @@ FTKLocal and synthetic demo entries are optional.
     [1] Live / connected environment
     [2] Local demo (FTKLocal)
     [3] Synthetic demo (Contoso)
+    [4] Local customer hub
     [B] Back
 [3] Azure ResourceTagger
 [Q] Quit
@@ -101,7 +102,9 @@ When more than one Azure account is saved, it first
 [asks which one to use](#choosing-the-azure-account).
 Inherited `FINOPS_HUB_KUSTO_URI` and `FINOPS_HUB_KUSTO_DB` overrides are cleared
 for that run to avoid accidentally using a previous demo endpoint. Choose your
-real hub within the TUI when needed.
+real hub within the TUI when needed. To scan customer exports that you loaded
+into a hub on this computer, use the [local customer hub](#optional-local-customer-hub)
+option instead.
 
 Children use the same PowerShell 7 host as the launcher, with `-NoProfile`,
 `-STA`, and `-NoExit`. Startup errors remain visible in the child window;
@@ -126,8 +129,8 @@ Azure PowerShell starts every new window in the sign-in you used last, and the
 TUI builds its tenant list from that one account. If the last sign-in was an
 account that can see a single tenant, such as a customer-issued one, the tenant
 list has nothing to offer and a scan starts in that tenant without asking. When
-two or more accounts are saved, the **Live** and **FTKLocal** windows therefore
-ask which account to use before the TUI starts. The one used last is marked.
+two or more accounts are saved, the **Live**, **FTKLocal**, and **Local customer
+hub** windows therefore ask which account to use before the TUI starts. The one used last is marked.
 Enter a number, or `Q` to cancel. Enter alone doesn't pick one, because the
 account is meant to be a choice, not a default. The TUI then shows that
 account's tenants as usual, and you pick the one to scan there.
@@ -185,6 +188,38 @@ and `FINOPS_HUB_KUSTO_DB` overrides for the run, the same as the live option.
 The launcher only starts the harness; its menus, data, and reports come from
 the harness version you installed. Check its DEMO MODE banner before sharing
 your screen.
+
+## Optional local customer hub
+
+Leave `LocalHubScript = ''` if you don't load customer exports into a hub on
+this computer. To enable it, point the setting at an existing
+`Start-LocalHub.ps1`, with `Initialize-LocalHub.ps1`,
+`Repair-FinOpsHubLocalCostPolicy.ps1`, and `Import-FinOpsHubLocalCsv.ps1` beside
+it. These scripts are **not bundled here**. They need Docker Desktop with Linux
+containers.
+
+Each customer gets a hub of their own: a folder under
+`%USERPROFILE%\finops-local-hub\<customer>` and a container named
+`finops-hub-<customer>`. Copy the customer's export run folders, each with its
+`manifest.json` and parts, into that folder's `exports` subfolder. Keep customer
+data out of this repository and out of OneDrive.
+
+When you select the option, its window:
+
+1. Lists the customers that already have a hub, or takes a new customer's name.
+2. Asks which Azure account to use, the same as the live option.
+3. Starts that customer's hub and stops any other customer's hub on the same
+   port. A new customer's first start sets up the hub, which downloads the FinOps
+   toolkit release files and takes a few minutes.
+4. Loads the export runs in the customer's `exports` folder that aren't loaded
+   yet. If the loader finds a problem, the window stops there and explains it.
+5. Starts the TUI with that hub as its data source. Unlike the live option, this
+   run keeps the hub's address.
+
+Cost scans read the loaded exports. Other scans still query the Azure tenant you
+select in the TUI, so select only that customer's subscriptions. The customer's
+exports and hub stay in its folder until you remove them; `Start-LocalHub.ps1`
+prints the commands to do that.
 
 ## Desktop shortcut
 

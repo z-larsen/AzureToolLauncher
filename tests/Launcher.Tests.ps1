@@ -19,11 +19,24 @@ BeforeAll {
 $env:LAUNCHER_TEST_DEMO = 'invoked'
 $env:LAUNCHER_TEST_HUB = if ($env:FINOPS_HUB_KUSTO_URI) { 'inherited' } else { 'cleared' }
 '@
+        LocalHubScript = New-TestToolFile (Join-Path $root 'Local Hub\Start-LocalHub.ps1') @'
+param([string]$Customer, [switch]$Load, [switch]$List)
+if ($List) {
+    [pscustomobject]@{ Customer = 'contoso'; Folder = 'unused' }
+    [pscustomobject]@{ Customer = 'fabrikam'; Folder = 'unused' }
+    return
+}
+$env:LAUNCHER_TEST_CUSTOMER = $Customer
+$env:LAUNCHER_TEST_LOAD = [string]$Load
+$env:FINOPS_HUB_KUSTO_URI = 'http://127.0.0.1:8082'
+$env:FINOPS_HUB_KUSTO_DB = 'Hub'
+'@
     }
     $starter = New-TestToolFile (Join-Path $config.FinOpsToolkitRoot 'src\powershell\Public\Start-FinOpsExplorer.ps1') @'
 function Start-FinOpsExplorer {
     $env:LAUNCHER_TEST_TUI = 'invoked'
     $env:LAUNCHER_TEST_HUB = if ($env:FINOPS_HUB_KUSTO_URI) { 'inherited' } else { 'cleared' }
+    $env:LAUNCHER_TEST_HUB_URI = $env:FINOPS_HUB_KUSTO_URI
 }
 '@
     $null = New-TestToolFile (Join-Path $config.FinOpsToolkitRoot 'src\powershell\Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1')
@@ -32,6 +45,13 @@ function Start-FinOpsExplorer {
     $null = New-TestToolFile (Join-Path $root 'FTKLocal\Setup-LocalFinOpsHub.ps1')
     foreach ($path in @('_DemoAzureMocks.ps1', 'Public\Start-FinOpsMultitool.ps1', 'Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'Private\FinOpsMultitool\FinOpsMultitool.psm1')) {
         $null = New-TestToolFile (Join-Path $root "FinOps Demo\$path")
+    }
+    foreach ($path in @('Initialize-LocalHub.ps1', 'Repair-FinOpsHubLocalCostPolicy.ps1', 'Import-FinOpsHubLocalCsv.ps1')) {
+        $null = New-TestToolFile (Join-Path $root "Local Hub\$path")
+    }
+
+    function Clear-LauncherTestVariable {
+        foreach ($name in 'TUI', 'HUB', 'HUB_URI', 'DEMO', 'REPO', 'CUSTOMER', 'LOAD') { Remove-Item "Env:LAUNCHER_TEST_$name" -ErrorAction SilentlyContinue }
     }
 }
 
@@ -158,6 +178,26 @@ Describe 'Tool resolution and execution' {
         { Get-LauncherTarget -Tool FinOps -Configuration $withoutDemo } | Should -Not -Throw
     }
 
+    It 'treats the local customer hub as optional but fails clearly when selected unconfigured' {
+        $withoutHub = $config.Clone()
+        $withoutHub.LocalHubScript = ''
+        { Get-LauncherTarget -Tool LocalHub -Configuration $withoutHub } | Should -Throw '*LocalHubScript*'
+        { Get-LauncherTarget -Tool FinOps -Configuration $withoutHub } | Should -Not -Throw
+    }
+
+    It 'resolves the local customer hub with the TUI it starts and the scripts it needs' {
+        $target = Get-LauncherTarget -Tool LocalHub -Configuration $config
+        $target.Script | Should -Be $config.LocalHubScript
+        $target.Starter | Should -Be $starter
+        $target.Function | Should -Be 'Start-FinOpsExplorer'
+        $incomplete = $config.Clone()
+        $incomplete.LocalHubScript = New-TestToolFile (Join-Path $TestDrive 'hub without loader\Start-LocalHub.ps1')
+        foreach ($path in @('Initialize-LocalHub.ps1', 'Repair-FinOpsHubLocalCostPolicy.ps1')) {
+            $null = New-TestToolFile (Join-Path $TestDrive "hub without loader\$path")
+        }
+        { Get-LauncherTarget -Tool LocalHub -Configuration $incomplete } | Should -Throw '*Import-FinOpsHubLocalCsv.ps1*'
+    }
+
     It 'rejects a demo harness without its Azure stand-ins' {
         $incomplete = $config.Clone()
         $incomplete.FinOpsDemoScript = New-TestToolFile (Join-Path $TestDrive 'demo without mocks\Start-Demo.ps1')
@@ -224,6 +264,66 @@ Describe 'Tool resolution and execution' {
         }
     }
 
+    It 'starts the chosen customer''s hub with a load and runs the TUI on it, restoring overrides afterward' {
+        Mock Write-Host {}
+        $script:choices = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($choice in @('3', '2')) { $script:choices.Enqueue($choice) }
+        Mock Read-LauncherChoice { $script:choices.Dequeue() }
+        $oldUri = $env:FINOPS_HUB_KUSTO_URI
+        $oldDb = $env:FINOPS_HUB_KUSTO_DB
+        $location = Get-Location
+        try {
+            $env:FINOPS_HUB_KUSTO_URI = 'https://previous.example'
+            $env:FINOPS_HUB_KUSTO_DB = 'Previous'
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            $env:LAUNCHER_TEST_CUSTOMER | Should -Be 'fabrikam'
+            $env:LAUNCHER_TEST_LOAD | Should -Be 'True'
+            $env:LAUNCHER_TEST_TUI | Should -Be 'invoked'
+            $env:LAUNCHER_TEST_HUB_URI | Should -Be 'http://127.0.0.1:8082'
+            $env:FINOPS_HUB_KUSTO_URI | Should -Be 'https://previous.example'
+            $env:FINOPS_HUB_KUSTO_DB | Should -Be 'Previous'
+            (Get-Location).Path | Should -Be $location.Path
+            $script:choices.Count | Should -Be 0
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Not a valid choice*' } -Times 1 -Exactly
+        }
+        finally {
+            $env:FINOPS_HUB_KUSTO_URI = $oldUri
+            $env:FINOPS_HUB_KUSTO_DB = $oldDb
+            Clear-LauncherTestVariable
+        }
+    }
+
+    It 'starts a new customer''s hub from a typed name, asking again for an invalid one' {
+        Mock Write-Host {}
+        $script:choices = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($choice in @('N', 'BAD NAME!', 'CONTOSO-WEST')) { $script:choices.Enqueue($choice) }
+        Mock Read-LauncherChoice { $script:choices.Dequeue() }
+        try {
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            $env:LAUNCHER_TEST_CUSTOMER | Should -Be 'contoso-west'
+            $env:LAUNCHER_TEST_TUI | Should -Be 'invoked'
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Use up to 40 letters*' } -Times 1 -Exactly
+        }
+        finally { Clear-LauncherTestVariable }
+    }
+
+    It 'starts nothing when the customer choice is cancelled' {
+        Mock Write-Host {}
+        $script:choices = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($choice in @('Q', 'N', 'Q')) { $script:choices.Enqueue($choice) }
+        Mock Read-LauncherChoice { $script:choices.Dequeue() }
+        try {
+            $target = Get-LauncherTarget -Tool LocalHub -Configuration $config
+            Invoke-LauncherTool -Tool LocalHub -Target $target
+            Invoke-LauncherTool -Tool LocalHub -Target $target
+            $env:LAUNCHER_TEST_CUSTOMER | Should -BeNullOrEmpty
+            $env:LAUNCHER_TEST_TUI | Should -BeNullOrEmpty
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Cancelled*' } -Times 2 -Exactly
+            Should -Invoke Select-LauncherAzureSignIn -Times 0 -Exactly
+        }
+        finally { Clear-LauncherTestVariable }
+    }
+
     It 'passes the configured toolkit root to FTKLocal instead of using its personal default' {
         $demo = New-TestToolFile (Join-Path $TestDrive 'demo\Start-DemoEnvironment.ps1') @'
 param([string]$RepoRoot)
@@ -246,40 +346,38 @@ $env:LAUNCHER_TEST_REPO = $RepoRoot
         (Get-Location).Path | Should -Be $location.Path
     }
 
-    It 'asks which Azure sign-in to use only for the live TUI and FTKLocal' {
+    It 'asks which Azure sign-in to use only for the live TUI, FTKLocal, and the local customer hub' {
         Mock Write-Host {}
+        Mock Read-LauncherChoice { '1' }
         $demo = New-TestToolFile (Join-Path $TestDrive 'ask\Start-DemoEnvironment.ps1') 'param([string]$RepoRoot)'
         try {
             Invoke-LauncherTool -Tool FinOps -Target (Get-LauncherTarget -Tool FinOps -Configuration $config)
             Invoke-LauncherTool -Tool FTKLocal -Target @{ Script = $demo; ToolkitRoot = $config.FinOpsToolkitRoot }
-            Should -Invoke Select-LauncherAzureSignIn -Times 2 -Exactly
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            Should -Invoke Select-LauncherAzureSignIn -Times 3 -Exactly
             Invoke-LauncherTool -Tool FinOpsDemo -Target (Get-LauncherTarget -Tool FinOpsDemo -Configuration $config)
             Invoke-LauncherTool -Tool ALZ -Target (Get-LauncherTarget -Tool ALZ -Configuration $config)
             Invoke-LauncherTool -Tool ResourceTagger -Target (Get-LauncherTarget -Tool ResourceTagger -Configuration $config)
-            Should -Invoke Select-LauncherAzureSignIn -Times 2 -Exactly
+            Should -Invoke Select-LauncherAzureSignIn -Times 3 -Exactly
         }
-        finally {
-            $env:LAUNCHER_TEST_TUI = $null
-            $env:LAUNCHER_TEST_HUB = $null
-            $env:LAUNCHER_TEST_DEMO = $null
-        }
+        finally { Clear-LauncherTestVariable }
     }
 
     It 'starts nothing when the sign-in prompt is cancelled' {
         Mock Select-LauncherAzureSignIn { $false }
         Mock Write-Host {}
+        Mock Read-LauncherChoice { '1' }
         $demo = New-TestToolFile (Join-Path $TestDrive 'cancel\Start-DemoEnvironment.ps1') "`$env:LAUNCHER_TEST_REPO = 'started'"
         try {
             Invoke-LauncherTool -Tool FinOps -Target (Get-LauncherTarget -Tool FinOps -Configuration $config)
             Invoke-LauncherTool -Tool FTKLocal -Target @{ Script = $demo; ToolkitRoot = $config.FinOpsToolkitRoot }
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
             $env:LAUNCHER_TEST_TUI | Should -BeNullOrEmpty
             $env:LAUNCHER_TEST_REPO | Should -BeNullOrEmpty
-            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Cancelled*' } -Times 2 -Exactly
+            $env:LAUNCHER_TEST_CUSTOMER | Should -BeNullOrEmpty
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Cancelled*' } -Times 3 -Exactly
         }
-        finally {
-            $env:LAUNCHER_TEST_TUI = $null
-            $env:LAUNCHER_TEST_REPO = $null
-        }
+        finally { Clear-LauncherTestVariable }
     }
 }
 
@@ -422,13 +520,13 @@ Describe 'Process launch and menu' {
 
     It 'routes each menu choice and returns from the FinOps submenu' {
         $script:choices = [System.Collections.Generic.Queue[string]]::new()
-        foreach ($choice in @('invalid', '1', '2', 'bad', '1', '2', '2', '2', '3', '2', 'B', '3', 'Q')) {
+        foreach ($choice in @('invalid', '1', '2', 'bad', '1', '2', '2', '2', '3', '2', '4', '2', 'B', '3', 'Q')) {
             $script:choices.Enqueue($choice)
         }
         Mock Read-LauncherChoice { $script:choices.Dequeue() }
         Mock Start-LauncherWindow {}
         Show-LauncherMenu -Configuration $config -ConfigPath 'x' -LauncherPath $launcher
-        foreach ($expected in @('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'ResourceTagger')) {
+        foreach ($expected in @('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'LocalHub', 'ResourceTagger')) {
             Should -Invoke Start-LauncherWindow -Times 1 -Exactly -ParameterFilter { $Tool -eq $expected }
         }
         $script:choices.Count | Should -Be 0
@@ -454,6 +552,7 @@ Describe 'Real child-process smoke tests (stub tools only)' {
     ResourceTaggerScript = 'Tagger\Start-ResourceTagger.ps1'
     FTKLocalScript = 'FTKLocal\Start-DemoEnvironment.ps1'
     FinOpsDemoScript = 'FinOps Demo\Start-Demo.ps1'
+    LocalHubScript = 'Local Hub\Start-LocalHub.ps1'
 }
 '@
         $stub = @'
@@ -483,8 +582,15 @@ function Start-FinOpsExplorer {
             'finops-toolkit\src\powershell\Private\FinOpsMultitool\FinOpsMultitool.psm1',
             'FTKLocal\Start-LocalHubTUI.ps1', 'FTKLocal\Setup-LocalFinOpsHub.ps1',
             'FinOps Demo\_DemoAzureMocks.ps1', 'FinOps Demo\Public\Start-FinOpsMultitool.ps1',
-            'FinOps Demo\Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'FinOps Demo\Private\FinOpsMultitool\FinOpsMultitool.psm1'
+            'FinOps Demo\Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'FinOps Demo\Private\FinOpsMultitool\FinOpsMultitool.psm1',
+            'Local Hub\Initialize-LocalHub.ps1', 'Local Hub\Repair-FinOpsHubLocalCostPolicy.ps1', 'Local Hub\Import-FinOpsHubLocalCsv.ps1'
         )) { $null = New-TestToolFile (Join-Path $integrationRoot $path) }
+        $null = New-TestToolFile (Join-Path $integrationRoot 'Local Hub\Start-LocalHub.ps1') @'
+param([string]$Customer, [switch]$Load, [switch]$List)
+if ($List) { [pscustomobject]@{ Customer = 'contoso'; Folder = 'unused' }; return }
+$env:FINOPS_HUB_KUSTO_URI = "http://127.0.0.1:8082/$Customer"
+Write-Host "Stub hub for $Customer, load: $Load"
+'@
         $pwsh = Join-Path $PSHOME 'pwsh.exe'
     }
 
@@ -525,6 +631,29 @@ function Start-FinOpsExplorer {
         $output = & $pwsh -NoProfile -File $launcher -ConfigPath $withoutDemo -Check
         $LASTEXITCODE | Should -Be 0
         ($output -join "`n") | Should -Match 'FinOpsDemo\s+Optional / not configured'
+    }
+
+    It 'executes the local customer hub route across a real pwsh boundary' {
+        $output = '1' | & $pwsh -NoLogo -NoProfile -STA -File $launcher -ConfigPath $integrationConfig -Tool LocalHub
+        $LASTEXITCODE | Should -Be 0
+        $text = $output -join "`n"
+        $text | Should -Match ([regex]::Escape("Starting LocalHub from $(Join-Path $integrationRoot 'Local Hub\Start-LocalHub.ps1')"))
+        $text | Should -Match 'Stub hub for contoso, load: True'
+        $result = $output | Where-Object { $_ -like '{*' } | ConvertFrom-Json
+        $result.Function | Should -Be 'Start-FinOpsExplorer'
+        $result.HubOverride | Should -Be 'http://127.0.0.1:8082/contoso'
+        $result.Apartment | Should -Be 'STA'
+        $result.WorkingDirectory | Should -Be (Join-Path $integrationRoot 'finops-toolkit\src\powershell\Public')
+    }
+
+    It 'reports the local customer hub as ready, or as optional when unconfigured, during -Check' {
+        $output = & $pwsh -NoProfile -File $launcher -ConfigPath $integrationConfig -Check
+        $LASTEXITCODE | Should -Be 0
+        ($output -join "`n") | Should -Match 'LocalHub\s+Ready'
+        $withoutHub = New-TestToolFile (Join-Path $integrationRoot 'without-hub.local.psd1') ((Get-Content -LiteralPath $integrationConfig -Raw) -replace "(?m)^\s*LocalHubScript = .*$", "    LocalHubScript = ''")
+        $output = & $pwsh -NoProfile -File $launcher -ConfigPath $withoutHub -Check
+        $LASTEXITCODE | Should -Be 0
+        ($output -join "`n") | Should -Match 'LocalHub\s+Optional / not configured'
     }
 
     It 'executes the standalone preview TUI across a real pwsh boundary' {

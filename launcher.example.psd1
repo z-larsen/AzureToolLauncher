@@ -9,4 +9,6 @@
     FTKLocalScript = ''
     # Optional: full path to an existing FinOps Explorer demo harness Start-Demo.ps1.
     FinOpsDemoScript = ''
+    # Optional: full path to an existing Start-LocalHub.ps1, for customer exports loaded into a local hub.
+    LocalHubScript = ''
 }
