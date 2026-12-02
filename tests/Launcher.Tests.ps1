@@ -19,11 +19,24 @@ BeforeAll {
 $env:LAUNCHER_TEST_DEMO = 'invoked'
 $env:LAUNCHER_TEST_HUB = if ($env:FINOPS_HUB_KUSTO_URI) { 'inherited' } else { 'cleared' }
 '@
+        LocalHubScript = New-TestToolFile (Join-Path $root 'Local Hub\Start-LocalHub.ps1') @'
+param([string]$Customer, [switch]$Load, [switch]$List)
+if ($List) {
+    [pscustomobject]@{ Customer = 'contoso'; Folder = 'unused' }
+    [pscustomobject]@{ Customer = 'fabrikam'; Folder = 'unused' }
+    return
+}
+$env:LAUNCHER_TEST_CUSTOMER = $Customer
+$env:LAUNCHER_TEST_LOAD = [string]$Load
+$env:FINOPS_HUB_KUSTO_URI = 'http://127.0.0.1:8082'
+$env:FINOPS_HUB_KUSTO_DB = 'Hub'
+'@
     }
-    $starter = New-TestToolFile (Join-Path $config.FinOpsToolkitRoot 'src\powershell\Public\Start-FinOpsMultitool.ps1') @'
-function Start-FinOpsMultitool {
+    $starter = New-TestToolFile (Join-Path $config.FinOpsToolkitRoot 'src\powershell\Public\Start-FinOpsExplorer.ps1') @'
+function Start-FinOpsExplorer {
     $env:LAUNCHER_TEST_TUI = 'invoked'
     $env:LAUNCHER_TEST_HUB = if ($env:FINOPS_HUB_KUSTO_URI) { 'inherited' } else { 'cleared' }
+    $env:LAUNCHER_TEST_HUB_URI = $env:FINOPS_HUB_KUSTO_URI
 }
 '@
     $null = New-TestToolFile (Join-Path $config.FinOpsToolkitRoot 'src\powershell\Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1')
@@ -32,6 +45,13 @@ function Start-FinOpsMultitool {
     $null = New-TestToolFile (Join-Path $root 'FTKLocal\Setup-LocalFinOpsHub.ps1')
     foreach ($path in @('_DemoAzureMocks.ps1', 'Public\Start-FinOpsMultitool.ps1', 'Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'Private\FinOpsMultitool\FinOpsMultitool.psm1')) {
         $null = New-TestToolFile (Join-Path $root "FinOps Demo\$path")
+    }
+    foreach ($path in @('Initialize-LocalHub.ps1', 'Repair-FinOpsHubLocalCostPolicy.ps1', 'Import-FinOpsHubLocalCsv.ps1')) {
+        $null = New-TestToolFile (Join-Path $root "Local Hub\$path")
+    }
+
+    function Clear-LauncherTestVariable {
+        foreach ($name in 'TUI', 'HUB', 'HUB_URI', 'DEMO', 'REPO', 'CUSTOMER', 'LOAD') { Remove-Item "Env:LAUNCHER_TEST_$name" -ErrorAction SilentlyContinue }
     }
 }
 
@@ -84,9 +104,15 @@ Describe 'Portable configuration' {
 }
 
 Describe 'Tool resolution and execution' {
-    It 'selects the public TUI function file, not the old WPF application' {
+    BeforeEach {
+        # These tests run tool stand-ins in-process, so the real sign-in prompt must never open.
+        Mock Select-LauncherAzureSignIn { $true }
+    }
+
+    It 'selects the public TUI function file' {
         $target = Get-LauncherTarget -Tool FinOps -Configuration $config
         $target.Script | Should -Be $starter
+        $target.Function | Should -Be 'Start-FinOpsExplorer'
         $target.Script | Should -Not -Match 'AzureFinOpsScanner'
     }
 
@@ -98,12 +124,49 @@ Describe 'Tool resolution and execution' {
     It 'recognizes a complete standalone public preview download' {
         $standalone = $config.Clone()
         $standalone.FinOpsToolkitRoot = Join-Path $TestDrive 'standalone preview'
-        $public = New-TestToolFile (Join-Path $standalone.FinOpsToolkitRoot 'Public\Start-FinOpsMultitool.ps1')
+        $public = New-TestToolFile (Join-Path $standalone.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
         $null = New-TestToolFile (Join-Path $standalone.FinOpsToolkitRoot 'Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1')
         $null = New-TestToolFile (Join-Path $standalone.FinOpsToolkitRoot 'Private\FinOpsMultitool\FinOpsMultitool.psm1')
-        (Get-LauncherTarget -Tool FinOps -Configuration $standalone).Script | Should -Be $public
+        $target = Get-LauncherTarget -Tool FinOps -Configuration $standalone
+        $target.Script | Should -Be $public
+        $target.Function | Should -Be 'Start-FinOpsExplorer'
         { Get-LauncherTarget -Tool FTKLocal -Configuration $standalone } |
             Should -Throw '*FTKLocal requires*toolkit source layout*'
+    }
+
+    It 'recognizes a download with the renamed FinOps Explorer runtime' {
+        $renamed = $config.Clone()
+        $renamed.FinOpsToolkitRoot = Join-Path $TestDrive 'renamed runtime'
+        $public = New-TestToolFile (Join-Path $renamed.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
+        $null = New-TestToolFile (Join-Path $renamed.FinOpsToolkitRoot 'Private\FinOpsExplorer\Invoke-FinOpsExplorer.ps1')
+        $null = New-TestToolFile (Join-Path $renamed.FinOpsToolkitRoot 'Private\FinOpsExplorer\FinOpsExplorer.psm1')
+        $target = Get-LauncherTarget -Tool FinOps -Configuration $renamed
+        $target.Script | Should -Be $public
+        $target.Function | Should -Be 'Start-FinOpsExplorer'
+        (Get-LauncherTarget -Tool LocalHub -Configuration $renamed).Starter | Should -Be $public
+    }
+
+    It 'names the current runtime files when a download is missing them' {
+        $incomplete = $config.Clone()
+        $incomplete.FinOpsToolkitRoot = Join-Path $TestDrive 'renamed runtime without module'
+        $null = New-TestToolFile (Join-Path $incomplete.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
+        $null = New-TestToolFile (Join-Path $incomplete.FinOpsToolkitRoot 'Private\FinOpsExplorer\Invoke-FinOpsExplorer.ps1')
+        { Get-LauncherTarget -Tool FinOps -Configuration $incomplete } | Should -Throw '*Private\FinOpsExplorer\FinOpsExplorer.psm1*'
+        $empty = $config.Clone()
+        $empty.FinOpsToolkitRoot = Join-Path $TestDrive 'explorer without runtime'
+        $null = New-TestToolFile (Join-Path $empty.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
+        { Get-LauncherTarget -Tool FinOps -Configuration $empty } | Should -Throw '*Private\FinOpsExplorer\Invoke-FinOpsExplorer.ps1*'
+    }
+
+    It 'falls back to the legacy public entry point when Explorer is absent' {
+        $legacyOnly = $config.Clone()
+        $legacyOnly.FinOpsToolkitRoot = Join-Path $TestDrive 'legacy-only TUI'
+        $legacy = New-TestToolFile (Join-Path $legacyOnly.FinOpsToolkitRoot 'Public\Start-FinOpsMultitool.ps1')
+        $null = New-TestToolFile (Join-Path $legacyOnly.FinOpsToolkitRoot 'Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1')
+        $null = New-TestToolFile (Join-Path $legacyOnly.FinOpsToolkitRoot 'Private\FinOpsMultitool\FinOpsMultitool.psm1')
+        $target = Get-LauncherTarget -Tool FinOps -Configuration $legacyOnly
+        $target.Script | Should -Be $legacy
+        $target.Function | Should -Be 'Start-FinOpsMultitool'
     }
 
     It 'rejects a standalone download missing its private implementation' {
@@ -137,6 +200,26 @@ Describe 'Tool resolution and execution' {
         $withoutDemo.FinOpsDemoScript = ''
         { Get-LauncherTarget -Tool FinOpsDemo -Configuration $withoutDemo } | Should -Throw '*FinOpsDemoScript*'
         { Get-LauncherTarget -Tool FinOps -Configuration $withoutDemo } | Should -Not -Throw
+    }
+
+    It 'treats the local customer hub as optional but fails clearly when selected unconfigured' {
+        $withoutHub = $config.Clone()
+        $withoutHub.LocalHubScript = ''
+        { Get-LauncherTarget -Tool LocalHub -Configuration $withoutHub } | Should -Throw '*LocalHubScript*'
+        { Get-LauncherTarget -Tool FinOps -Configuration $withoutHub } | Should -Not -Throw
+    }
+
+    It 'resolves the local customer hub with the TUI it starts and the scripts it needs' {
+        $target = Get-LauncherTarget -Tool LocalHub -Configuration $config
+        $target.Script | Should -Be $config.LocalHubScript
+        $target.Starter | Should -Be $starter
+        $target.Function | Should -Be 'Start-FinOpsExplorer'
+        $incomplete = $config.Clone()
+        $incomplete.LocalHubScript = New-TestToolFile (Join-Path $TestDrive 'hub without loader\Start-LocalHub.ps1')
+        foreach ($path in @('Initialize-LocalHub.ps1', 'Repair-FinOpsHubLocalCostPolicy.ps1')) {
+            $null = New-TestToolFile (Join-Path $TestDrive "hub without loader\$path")
+        }
+        { Get-LauncherTarget -Tool LocalHub -Configuration $incomplete } | Should -Throw '*Import-FinOpsHubLocalCsv.ps1*'
     }
 
     It 'rejects a demo harness without its Azure stand-ins' {
@@ -205,6 +288,66 @@ Describe 'Tool resolution and execution' {
         }
     }
 
+    It 'starts the chosen customer''s hub with a load and runs the TUI on it, restoring overrides afterward' {
+        Mock Write-Host {}
+        $script:choices = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($choice in @('3', '2')) { $script:choices.Enqueue($choice) }
+        Mock Read-LauncherChoice { $script:choices.Dequeue() }
+        $oldUri = $env:FINOPS_HUB_KUSTO_URI
+        $oldDb = $env:FINOPS_HUB_KUSTO_DB
+        $location = Get-Location
+        try {
+            $env:FINOPS_HUB_KUSTO_URI = 'https://previous.example'
+            $env:FINOPS_HUB_KUSTO_DB = 'Previous'
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            $env:LAUNCHER_TEST_CUSTOMER | Should -Be 'fabrikam'
+            $env:LAUNCHER_TEST_LOAD | Should -Be 'True'
+            $env:LAUNCHER_TEST_TUI | Should -Be 'invoked'
+            $env:LAUNCHER_TEST_HUB_URI | Should -Be 'http://127.0.0.1:8082'
+            $env:FINOPS_HUB_KUSTO_URI | Should -Be 'https://previous.example'
+            $env:FINOPS_HUB_KUSTO_DB | Should -Be 'Previous'
+            (Get-Location).Path | Should -Be $location.Path
+            $script:choices.Count | Should -Be 0
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Not a valid choice*' } -Times 1 -Exactly
+        }
+        finally {
+            $env:FINOPS_HUB_KUSTO_URI = $oldUri
+            $env:FINOPS_HUB_KUSTO_DB = $oldDb
+            Clear-LauncherTestVariable
+        }
+    }
+
+    It 'starts a new customer''s hub from a typed name, asking again for an invalid one' {
+        Mock Write-Host {}
+        $script:choices = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($choice in @('N', 'BAD NAME!', 'CONTOSO-WEST')) { $script:choices.Enqueue($choice) }
+        Mock Read-LauncherChoice { $script:choices.Dequeue() }
+        try {
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            $env:LAUNCHER_TEST_CUSTOMER | Should -Be 'contoso-west'
+            $env:LAUNCHER_TEST_TUI | Should -Be 'invoked'
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Use up to 40 letters*' } -Times 1 -Exactly
+        }
+        finally { Clear-LauncherTestVariable }
+    }
+
+    It 'starts nothing when the customer choice is cancelled' {
+        Mock Write-Host {}
+        $script:choices = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($choice in @('Q', 'N', 'Q')) { $script:choices.Enqueue($choice) }
+        Mock Read-LauncherChoice { $script:choices.Dequeue() }
+        try {
+            $target = Get-LauncherTarget -Tool LocalHub -Configuration $config
+            Invoke-LauncherTool -Tool LocalHub -Target $target
+            Invoke-LauncherTool -Tool LocalHub -Target $target
+            $env:LAUNCHER_TEST_CUSTOMER | Should -BeNullOrEmpty
+            $env:LAUNCHER_TEST_TUI | Should -BeNullOrEmpty
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Cancelled*' } -Times 2 -Exactly
+            Should -Invoke Select-LauncherAzureSignIn -Times 0 -Exactly
+        }
+        finally { Clear-LauncherTestVariable }
+    }
+
     It 'passes the configured toolkit root to FTKLocal instead of using its personal default' {
         $demo = New-TestToolFile (Join-Path $TestDrive 'demo\Start-DemoEnvironment.ps1') @'
 param([string]$RepoRoot)
@@ -225,6 +368,138 @@ $env:LAUNCHER_TEST_REPO = $RepoRoot
         $location = Get-Location
         { Invoke-LauncherTool -Tool ALZ -Target @{ Script = $bad } } | Should -Throw '*Tool failed*'
         (Get-Location).Path | Should -Be $location.Path
+    }
+
+    It 'asks which Azure sign-in to use only for the live TUI, FTKLocal, and the local customer hub' {
+        Mock Write-Host {}
+        Mock Read-LauncherChoice { '1' }
+        $demo = New-TestToolFile (Join-Path $TestDrive 'ask\Start-DemoEnvironment.ps1') 'param([string]$RepoRoot)'
+        try {
+            Invoke-LauncherTool -Tool FinOps -Target (Get-LauncherTarget -Tool FinOps -Configuration $config)
+            Invoke-LauncherTool -Tool FTKLocal -Target @{ Script = $demo; ToolkitRoot = $config.FinOpsToolkitRoot }
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            Should -Invoke Select-LauncherAzureSignIn -Times 3 -Exactly
+            Invoke-LauncherTool -Tool FinOpsDemo -Target (Get-LauncherTarget -Tool FinOpsDemo -Configuration $config)
+            Invoke-LauncherTool -Tool ALZ -Target (Get-LauncherTarget -Tool ALZ -Configuration $config)
+            Invoke-LauncherTool -Tool ResourceTagger -Target (Get-LauncherTarget -Tool ResourceTagger -Configuration $config)
+            Should -Invoke Select-LauncherAzureSignIn -Times 3 -Exactly
+        }
+        finally { Clear-LauncherTestVariable }
+    }
+
+    It 'starts nothing when the sign-in prompt is cancelled' {
+        Mock Select-LauncherAzureSignIn { $false }
+        Mock Write-Host {}
+        Mock Read-LauncherChoice { '1' }
+        $demo = New-TestToolFile (Join-Path $TestDrive 'cancel\Start-DemoEnvironment.ps1') "`$env:LAUNCHER_TEST_REPO = 'started'"
+        try {
+            Invoke-LauncherTool -Tool FinOps -Target (Get-LauncherTarget -Tool FinOps -Configuration $config)
+            Invoke-LauncherTool -Tool FTKLocal -Target @{ Script = $demo; ToolkitRoot = $config.FinOpsToolkitRoot }
+            Invoke-LauncherTool -Tool LocalHub -Target (Get-LauncherTarget -Tool LocalHub -Configuration $config)
+            $env:LAUNCHER_TEST_TUI | Should -BeNullOrEmpty
+            $env:LAUNCHER_TEST_REPO | Should -BeNullOrEmpty
+            $env:LAUNCHER_TEST_CUSTOMER | Should -BeNullOrEmpty
+            Should -Invoke Write-Host -ParameterFilter { $Object -like '*Cancelled*' } -Times 3 -Exactly
+        }
+        finally { Clear-LauncherTestVariable }
+    }
+}
+
+Describe 'Azure sign-in selection' {
+    BeforeAll {
+        function New-TestAzureContext {
+            param([string]$Name, [string]$Account, [string]$Tenant, [string]$HomeTenant)
+            [pscustomobject]@{
+                Name    = $Name
+                Account = [pscustomobject]@{
+                    Id                 = $Account
+                    ExtendedProperties = if ($HomeTenant) { @{ HomeAccountId = "00000000-0000-0000-0000-000000000000.$HomeTenant" } } else { @{} }
+                }
+                Tenant  = [pscustomobject]@{ Id = $Tenant }
+            }
+        }
+        $tenantA = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        $tenantB = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        $tenantC = 'cccccccc-cccc-cccc-cccc-cccccccccccc'
+        $customer = New-TestAzureContext 'customer-1' 'customer-account' $tenantA $tenantA
+        $customerSecond = New-TestAzureContext 'customer-2' 'customer-account' $tenantA $tenantA
+        # The guest context sorts first by name, so only the home-tenant rule can pick the work context.
+        $guest = New-TestAzureContext 'guest-1' 'work-account' $tenantC $tenantB
+        $work = New-TestAzureContext 'work-1' 'work-account' $tenantB $tenantB
+    }
+
+    It 'lists one choice per account in a stable order and marks the saved default' {
+        $choices = @(Get-LauncherSignInChoice -Context @($work, $guest, $customerSecond, $customer) -Default $customerSecond)
+        ($choices.Account -join '|') | Should -Be 'customer-account|work-account'
+        ($choices.IsDefault -join '|') | Should -Be 'True|False'
+        $choices[0].Context.Name | Should -Be 'customer-2'
+    }
+
+    It 'starts a non-default account in its home tenant when that context is saved' {
+        $choices = @(Get-LauncherSignInChoice -Context @($guest, $work) -Default $customer)
+        $choices.Count | Should -Be 1
+        $choices[0].Context.Name | Should -Be 'work-1'
+        $choices[0].IsDefault | Should -BeFalse
+    }
+
+    It 'falls back to the first saved context when the home tenant has none' {
+        $choices = @(Get-LauncherSignInChoice -Context @($guest) -Default $null)
+        $choices[0].Context.Name | Should -Be 'guest-1'
+    }
+
+    It 'copes with contexts that record no home tenant' {
+        $bare = New-TestAzureContext 'bare-1' 'bare-account' $tenantA
+        @(Get-LauncherSignInChoice -Context @($bare) -Default $null)[0].Context.Name | Should -Be 'bare-1'
+    }
+
+    Context 'prompting' {
+        BeforeEach {
+            $script:answers = [System.Collections.Generic.Queue[string]]::new()
+            $script:azure = [pscustomobject]@{ Default = $customer; All = @($customer, $work, $guest) }
+            Mock Write-Host {}
+            Mock Test-LauncherInteractive { $true }
+            Mock Get-LauncherAzureContext { $script:azure }
+            Mock Switch-LauncherAzureContext {}
+            Mock Read-LauncherChoice { $script:answers.Dequeue() }
+        }
+
+        It 'does not ask when the console is not interactive' {
+            Mock Test-LauncherInteractive { $false }
+            Select-LauncherAzureSignIn | Should -BeTrue
+            Should -Invoke Get-LauncherAzureContext -Times 0 -Exactly
+            Should -Invoke Read-LauncherChoice -Times 0 -Exactly
+        }
+
+        It 'does not ask when Az.Accounts is unavailable' {
+            $script:azure = $null
+            Select-LauncherAzureSignIn | Should -BeTrue
+            Should -Invoke Read-LauncherChoice -Times 0 -Exactly
+        }
+
+        It 'does not ask when every saved context belongs to one account, even across tenants' {
+            $script:azure = [pscustomobject]@{ Default = $work; All = @($work, $guest) }
+            Select-LauncherAzureSignIn | Should -BeTrue
+            Should -Invoke Read-LauncherChoice -Times 0 -Exactly
+        }
+
+        It 'keeps asking until a listed number is entered because Enter is not a default' {
+            foreach ($answer in @('', 'x', '0', '3', '1')) { $script:answers.Enqueue($answer) }
+            Select-LauncherAzureSignIn | Should -BeTrue
+            Should -Invoke Read-LauncherChoice -Times 5 -Exactly
+            Should -Invoke Switch-LauncherAzureContext -Times 0 -Exactly
+        }
+
+        It 'switches only this window to a different saved account' {
+            $script:answers.Enqueue('2')
+            Select-LauncherAzureSignIn | Should -BeTrue
+            Should -Invoke Switch-LauncherAzureContext -Times 1 -Exactly -ParameterFilter { $Context.Name -eq 'work-1' }
+        }
+
+        It 'cancels without switching when Q is entered' {
+            $script:answers.Enqueue('Q')
+            Select-LauncherAzureSignIn | Should -BeFalse
+            Should -Invoke Switch-LauncherAzureContext -Times 0 -Exactly
+        }
     }
 }
 
@@ -269,13 +544,13 @@ Describe 'Process launch and menu' {
 
     It 'routes each menu choice and returns from the FinOps submenu' {
         $script:choices = [System.Collections.Generic.Queue[string]]::new()
-        foreach ($choice in @('invalid', '1', '2', 'bad', '1', '2', '2', '2', '3', '2', 'B', '3', 'Q')) {
+        foreach ($choice in @('invalid', '1', '2', 'bad', '1', '2', '2', '2', '3', '2', '4', '2', 'B', '3', 'Q')) {
             $script:choices.Enqueue($choice)
         }
         Mock Read-LauncherChoice { $script:choices.Dequeue() }
         Mock Start-LauncherWindow {}
         Show-LauncherMenu -Configuration $config -ConfigPath 'x' -LauncherPath $launcher
-        foreach ($expected in @('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'ResourceTagger')) {
+        foreach ($expected in @('ALZ', 'FinOps', 'FTKLocal', 'FinOpsDemo', 'LocalHub', 'ResourceTagger')) {
             Should -Invoke Start-LauncherWindow -Times 1 -Exactly -ParameterFilter { $Tool -eq $expected }
         }
         $script:choices.Count | Should -Be 0
@@ -301,6 +576,7 @@ Describe 'Real child-process smoke tests (stub tools only)' {
     ResourceTaggerScript = 'Tagger\Start-ResourceTagger.ps1'
     FTKLocalScript = 'FTKLocal\Start-DemoEnvironment.ps1'
     FinOpsDemoScript = 'FinOps Demo\Start-Demo.ps1'
+    LocalHubScript = 'Local Hub\Start-LocalHub.ps1'
 }
 '@
         $stub = @'
@@ -315,10 +591,10 @@ param([string]$RepoRoot)
         foreach ($path in @('ALZ\Start-ALZDelivery.ps1', 'Tagger\Start-ResourceTagger.ps1', 'FTKLocal\Start-DemoEnvironment.ps1', 'FinOps Demo\Start-Demo.ps1')) {
             $null = New-TestToolFile (Join-Path $integrationRoot $path) $stub
         }
-        $null = New-TestToolFile (Join-Path $integrationRoot 'finops-toolkit\src\powershell\Public\Start-FinOpsMultitool.ps1') @'
-function Start-FinOpsMultitool {
+        $null = New-TestToolFile (Join-Path $integrationRoot 'finops-toolkit\src\powershell\Public\Start-FinOpsExplorer.ps1') @'
+function Start-FinOpsExplorer {
     @{
-        Function = 'Start-FinOpsMultitool'
+        Function = 'Start-FinOpsExplorer'
         HubOverride = $env:FINOPS_HUB_KUSTO_URI
         WorkingDirectory = (Get-Location).Path
         Apartment = [System.Threading.Thread]::CurrentThread.GetApartmentState().ToString()
@@ -330,8 +606,15 @@ function Start-FinOpsMultitool {
             'finops-toolkit\src\powershell\Private\FinOpsMultitool\FinOpsMultitool.psm1',
             'FTKLocal\Start-LocalHubTUI.ps1', 'FTKLocal\Setup-LocalFinOpsHub.ps1',
             'FinOps Demo\_DemoAzureMocks.ps1', 'FinOps Demo\Public\Start-FinOpsMultitool.ps1',
-            'FinOps Demo\Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'FinOps Demo\Private\FinOpsMultitool\FinOpsMultitool.psm1'
+            'FinOps Demo\Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'FinOps Demo\Private\FinOpsMultitool\FinOpsMultitool.psm1',
+            'Local Hub\Initialize-LocalHub.ps1', 'Local Hub\Repair-FinOpsHubLocalCostPolicy.ps1', 'Local Hub\Import-FinOpsHubLocalCsv.ps1'
         )) { $null = New-TestToolFile (Join-Path $integrationRoot $path) }
+        $null = New-TestToolFile (Join-Path $integrationRoot 'Local Hub\Start-LocalHub.ps1') @'
+param([string]$Customer, [switch]$Load, [switch]$List)
+if ($List) { [pscustomobject]@{ Customer = 'contoso'; Folder = 'unused' }; return }
+$env:FINOPS_HUB_KUSTO_URI = "http://127.0.0.1:8082/$Customer"
+Write-Host "Stub hub for $Customer, load: $Load"
+'@
         $pwsh = Join-Path $PSHOME 'pwsh.exe'
     }
 
@@ -340,7 +623,7 @@ function Start-FinOpsMultitool {
         @{ Name = 'ResourceTagger'; RelativePath = 'Tagger\Start-ResourceTagger.ps1' }
         @{ Name = 'FTKLocal'; RelativePath = 'FTKLocal\Start-DemoEnvironment.ps1' }
         @{ Name = 'FinOpsDemo'; RelativePath = 'FinOps Demo\Start-Demo.ps1' }
-        @{ Name = 'FinOps'; RelativePath = 'finops-toolkit\src\powershell\Public\Start-FinOpsMultitool.ps1' }
+        @{ Name = 'FinOps'; RelativePath = 'finops-toolkit\src\powershell\Public\Start-FinOpsExplorer.ps1' }
     ) {
         $output = & $pwsh -NoLogo -NoProfile -STA -File $launcher -ConfigPath $integrationConfig -Tool $Name
         $LASTEXITCODE | Should -Be 0
@@ -349,7 +632,7 @@ function Start-FinOpsMultitool {
         $result.Apartment | Should -Be 'STA'
         $result.WorkingDirectory | Should -Be (Split-Path (Join-Path $integrationRoot $RelativePath))
         if ($Name -eq 'FinOps') {
-            $result.Function | Should -Be 'Start-FinOpsMultitool'
+            $result.Function | Should -Be 'Start-FinOpsExplorer'
             $result.HubOverride | Should -BeNullOrEmpty
         }
         else {
@@ -374,13 +657,36 @@ function Start-FinOpsMultitool {
         ($output -join "`n") | Should -Match 'FinOpsDemo\s+Optional / not configured'
     }
 
+    It 'executes the local customer hub route across a real pwsh boundary' {
+        $output = '1' | & $pwsh -NoLogo -NoProfile -STA -File $launcher -ConfigPath $integrationConfig -Tool LocalHub
+        $LASTEXITCODE | Should -Be 0
+        $text = $output -join "`n"
+        $text | Should -Match ([regex]::Escape("Starting LocalHub from $(Join-Path $integrationRoot 'Local Hub\Start-LocalHub.ps1')"))
+        $text | Should -Match 'Stub hub for contoso, load: True'
+        $result = $output | Where-Object { $_ -like '{*' } | ConvertFrom-Json
+        $result.Function | Should -Be 'Start-FinOpsExplorer'
+        $result.HubOverride | Should -Be 'http://127.0.0.1:8082/contoso'
+        $result.Apartment | Should -Be 'STA'
+        $result.WorkingDirectory | Should -Be (Join-Path $integrationRoot 'finops-toolkit\src\powershell\Public')
+    }
+
+    It 'reports the local customer hub as ready, or as optional when unconfigured, during -Check' {
+        $output = & $pwsh -NoProfile -File $launcher -ConfigPath $integrationConfig -Check
+        $LASTEXITCODE | Should -Be 0
+        ($output -join "`n") | Should -Match 'LocalHub\s+Ready'
+        $withoutHub = New-TestToolFile (Join-Path $integrationRoot 'without-hub.local.psd1') ((Get-Content -LiteralPath $integrationConfig -Raw) -replace "(?m)^\s*LocalHubScript = .*$", "    LocalHubScript = ''")
+        $output = & $pwsh -NoProfile -File $launcher -ConfigPath $withoutHub -Check
+        $LASTEXITCODE | Should -Be 0
+        ($output -join "`n") | Should -Match 'LocalHub\s+Optional / not configured'
+    }
+
     It 'executes the standalone preview TUI across a real pwsh boundary' {
         $standaloneConfig = New-TestToolFile (Join-Path $integrationRoot 'standalone.local.psd1') @'
 @{ FinOpsToolkitRoot = 'standalone preview'; FTKLocalScript = '' }
 '@
         $moduleRoot = Join-Path $integrationRoot 'standalone preview'
-        $null = New-TestToolFile (Join-Path $moduleRoot 'Public\Start-FinOpsMultitool.ps1') @'
-function Start-FinOpsMultitool {
+        $null = New-TestToolFile (Join-Path $moduleRoot 'Public\Start-FinOpsExplorer.ps1') @'
+function Start-FinOpsExplorer {
     @{ Function = 'Standalone TUI'; WorkingDirectory = (Get-Location).Path } | ConvertTo-Json -Compress
 }
 '@
@@ -392,6 +698,20 @@ function Start-FinOpsMultitool {
         $result = $output | Where-Object { $_ -like '{*' } | ConvertFrom-Json
         $result.Function | Should -Be 'Standalone TUI'
         $result.WorkingDirectory | Should -Be (Join-Path $moduleRoot 'Public')
+    }
+
+    It 'executes an older legacy-only TUI installation across a real pwsh boundary' {
+        $legacyConfig = New-TestToolFile (Join-Path $integrationRoot 'legacy.local.psd1') "@{ FinOpsToolkitRoot = 'legacy preview'; FTKLocalScript = '' }"
+        $legacyRoot = Join-Path $integrationRoot 'legacy preview'
+        $null = New-TestToolFile (Join-Path $legacyRoot 'Public\Start-FinOpsMultitool.ps1') "function Start-FinOpsMultitool { @{ Function = 'Legacy TUI'; WorkingDirectory = (Get-Location).Path } | ConvertTo-Json -Compress }"
+        foreach ($path in @('Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1', 'Private\FinOpsMultitool\FinOpsMultitool.psm1')) {
+            $null = New-TestToolFile (Join-Path $legacyRoot $path)
+        }
+        $output = & $pwsh -NoLogo -NoProfile -STA -File $launcher -ConfigPath $legacyConfig -Tool FinOps
+        $LASTEXITCODE | Should -Be 0
+        $result = $output | Where-Object { $_ -like '{*' } | ConvertFrom-Json
+        $result.Function | Should -Be 'Legacy TUI'
+        $result.WorkingDirectory | Should -Be (Join-Path $legacyRoot 'Public')
     }
 
     It 'exits nonzero when a configuration is missing' {
@@ -428,7 +748,7 @@ function Start-FinOpsMultitool {
         $output = "invalid`n2`nb`nq" | & $pwsh -NoProfile -File $launcher -ConfigPath $integrationConfig
         $LASTEXITCODE | Should -Be 0
         ($output -join "`n") | Should -Match 'Not a valid choice'
-        ($output -join "`n") | Should -Match 'FinOps Multitool TUI'
+        ($output -join "`n") | Should -Match 'FinOps Explorer TUI'
     }
 
     It 'fails instead of looping forever at redirected end-of-input' {
