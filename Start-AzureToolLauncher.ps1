@@ -90,8 +90,20 @@ function Get-LauncherTarget {
         $starter = if (Test-Path -LiteralPath $explorerStarter -PathType Leaf) { $explorerStarter } else { $legacyStarter }
         $target.Function = if ($starter -eq $explorerStarter) { 'Start-FinOpsExplorer' } else { 'Start-FinOpsMultitool' }
         $required += $starter
-        $required += Join-Path $moduleRoot 'Private\FinOpsMultitool\Invoke-FinOpsMultitool.ps1'
-        $required += Join-Path $moduleRoot 'Private\FinOpsMultitool\FinOpsMultitool.psm1'
+        # Current installations keep the runtime in Private\FinOpsExplorer; older ones use Private\FinOpsMultitool.
+        $runtime = Join-Path $moduleRoot 'Private\FinOpsExplorer'
+        $legacyRuntime = Join-Path $moduleRoot 'Private\FinOpsMultitool'
+        $useLegacyRuntime = if (Test-Path -LiteralPath $runtime -PathType Container) { $false }
+        elseif (Test-Path -LiteralPath $legacyRuntime -PathType Container) { $true }
+        else { $starter -ne $explorerStarter }
+        if ($useLegacyRuntime) {
+            $required += Join-Path $legacyRuntime 'Invoke-FinOpsMultitool.ps1'
+            $required += Join-Path $legacyRuntime 'FinOpsMultitool.psm1'
+        }
+        else {
+            $required += Join-Path $runtime 'Invoke-FinOpsExplorer.ps1'
+            $required += Join-Path $runtime 'FinOpsExplorer.psm1'
+        }
         $target.ToolkitRoot = $repo
         if ($Tool -eq 'FinOps') { $target.Script = $starter }
         if ($Tool -eq 'LocalHub') { $target.Starter = $starter }

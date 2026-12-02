@@ -2,7 +2,7 @@
     # Absolute paths are also supported. Relative paths start at this file's folder.
     ALZScript = '..\ALZ-AutoPilot\Start-ALZDelivery.ps1'
     # Standalone preview download root; the src\powershell source layout also works.
-    FinOpsToolkitRoot = '..\FinOps-Multitool-TUI'
+    FinOpsToolkitRoot = '..\FinOps-Explorer'
     ResourceTaggerScript = '..\AzureResourceTagger\Start-ResourceTagger.ps1'
 
     # Optional: full path to an existing FTKLocal Start-DemoEnvironment.ps1.

@@ -134,6 +134,30 @@ Describe 'Tool resolution and execution' {
             Should -Throw '*FTKLocal requires*toolkit source layout*'
     }
 
+    It 'recognizes a download with the renamed FinOps Explorer runtime' {
+        $renamed = $config.Clone()
+        $renamed.FinOpsToolkitRoot = Join-Path $TestDrive 'renamed runtime'
+        $public = New-TestToolFile (Join-Path $renamed.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
+        $null = New-TestToolFile (Join-Path $renamed.FinOpsToolkitRoot 'Private\FinOpsExplorer\Invoke-FinOpsExplorer.ps1')
+        $null = New-TestToolFile (Join-Path $renamed.FinOpsToolkitRoot 'Private\FinOpsExplorer\FinOpsExplorer.psm1')
+        $target = Get-LauncherTarget -Tool FinOps -Configuration $renamed
+        $target.Script | Should -Be $public
+        $target.Function | Should -Be 'Start-FinOpsExplorer'
+        (Get-LauncherTarget -Tool LocalHub -Configuration $renamed).Starter | Should -Be $public
+    }
+
+    It 'names the current runtime files when a download is missing them' {
+        $incomplete = $config.Clone()
+        $incomplete.FinOpsToolkitRoot = Join-Path $TestDrive 'renamed runtime without module'
+        $null = New-TestToolFile (Join-Path $incomplete.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
+        $null = New-TestToolFile (Join-Path $incomplete.FinOpsToolkitRoot 'Private\FinOpsExplorer\Invoke-FinOpsExplorer.ps1')
+        { Get-LauncherTarget -Tool FinOps -Configuration $incomplete } | Should -Throw '*Private\FinOpsExplorer\FinOpsExplorer.psm1*'
+        $empty = $config.Clone()
+        $empty.FinOpsToolkitRoot = Join-Path $TestDrive 'explorer without runtime'
+        $null = New-TestToolFile (Join-Path $empty.FinOpsToolkitRoot 'Public\Start-FinOpsExplorer.ps1')
+        { Get-LauncherTarget -Tool FinOps -Configuration $empty } | Should -Throw '*Private\FinOpsExplorer\Invoke-FinOpsExplorer.ps1*'
+    }
+
     It 'falls back to the legacy public entry point when Explorer is absent' {
         $legacyOnly = $config.Clone()
         $legacyOnly.FinOpsToolkitRoot = Join-Path $TestDrive 'legacy-only TUI'

@@ -17,11 +17,12 @@ is required.
   the FinOps option uses the **terminal UI**.
 - An existing [ALZ AutoPilot](https://github.com/z-larsen/ALZ-AutoPilot)
   checkout, including `Start-ALZDelivery.ps1`.
-- The [standalone FinOps Explorer TUI preview](https://github.com/z-larsen/FinOps-Multitool-TUI)
-  ([download ZIP](https://github.com/z-larsen/FinOps-Multitool-TUI/archive/refs/heads/main.zip)).
+- The [standalone FinOps Explorer TUI preview](https://github.com/z-larsen/FinOps-Explorer)
+  ([download ZIP](https://github.com/z-larsen/FinOps-Explorer/archive/refs/heads/main.zip)).
   This is an unofficial standalone preview snapshot.
   Extract it and set `FinOpsToolkitRoot` to the folder containing
-  `Public\Start-FinOpsExplorer.ps1` and `Private\FinOpsMultitool`.
+  `Public\Start-FinOpsExplorer.ps1` and `Private\FinOpsExplorer` (`Private\FinOpsMultitool`
+  in older downloads).
   A source installation also works if it contains those files under `src\powershell`.
   The launcher prefers `Start-FinOpsExplorer.ps1` and falls back to the legacy
   `Start-FinOpsMultitool.ps1` entry point for older local installations. It recognizes
@@ -48,7 +49,7 @@ installations. [launcher.example.psd1](launcher.example.psd1) assumes this layou
 C:\Tools\
     AzureToolLauncher\
     ALZ-AutoPilot\
-    FinOps-Multitool-TUI\
+    FinOps-Explorer\
     AzureResourceTagger\
 ```
 
@@ -58,7 +59,7 @@ single-quoted PSD1 string, escape an apostrophe by doubling it (`O''Brien`).
 Environment-variable expressions and `~` are not expanded; use a real path.
 Only configure trusted, locally installed scripts.
 
-GitHub's source ZIP normally extracts to `FinOps-Multitool-TUI-main`; either
+GitHub's source ZIP normally extracts to `FinOps-Explorer-main`; either
 rename that folder to match the example or use its actual name in your settings.
 The setting remains named `FinOpsToolkitRoot` for compatibility with existing
 configurations, even when it points at the standalone preview.
