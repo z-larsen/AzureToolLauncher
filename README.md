@@ -2,14 +2,14 @@
 
 A Windows console menu for existing installations of **ALZ AutoPilot**,
 **FinOps Explorer TUI**, and **Azure ResourceTagger**, with optional
-**FTKLocal**, **synthetic demo**, and **local customer hub** entries under FinOps.
+**synthetic demo** and **local customer hub** entries under FinOps.
 
 The launcher does not bundle, install, update, or authenticate any of the tools.
 It opens each one in a separate PowerShell window, leaving the menu available.
 Downloaders configure their own paths; no particular username or folder layout
 is required.
 
-![Azure Tool Launcher menu with ALZ AutoPilot, FinOps Explorer TUI with optional FTKLocal demo, and Azure ResourceTagger.](docs/images/azure-tool-launcher.png)
+![Azure Tool Launcher menu with ALZ AutoPilot, FinOps Explorer TUI, and Azure ResourceTagger.](docs/images/azure-tool-launcher.png)
 
 ## Prerequisites
 
@@ -67,6 +67,10 @@ configurations, even when it points at the standalone preview.
 The personal configuration is ignored by Git. Do not force-add it or put
 credentials, reports or customer data in this repository.
 
+Configurations from older launcher versions may still set `FTKLocalScript`.
+The FTKLocal option has been removed, so the launcher ignores that setting and
+warns that it can be deleted.
+
 If `launcher.local.psd1` doesn't exist, the launcher uses `launcher.example.psd1`,
 so it opens right after download. From the menu, a tool starts only when you
 select it and its files exist at the configured path; otherwise the menu reports
@@ -79,9 +83,9 @@ script path it runs.
 ```
 
 `-Check` verifies entry-point files and the TUI's core files without launching
-anything. It is **not** a check of Azure access, all dependencies, Docker health,
-or tool compatibility. Missing configured files produce an error; unconfigured
-FTKLocal, synthetic demo, and local customer hub entries are optional.
+anything. It is **not** a check of Azure access, all dependencies, container
+engine health, or tool compatibility. Missing configured files produce an error;
+unconfigured synthetic demo and local customer hub entries are optional.
 
 ## Menu
 
@@ -89,9 +93,8 @@ FTKLocal, synthetic demo, and local customer hub entries are optional.
 [1] ALZ AutoPilot
 [2] FinOps Explorer TUI
     [1] Live / connected environment
-    [2] Local demo (FTKLocal)
-    [3] Synthetic demo (Contoso)
-    [4] Local customer hub
+    [2] Synthetic demo (Contoso)
+    [3] Local customer hub
     [B] Back
 [3] Azure ResourceTagger
 [Q] Quit
@@ -130,8 +133,8 @@ Azure PowerShell starts every new window in the sign-in you used last, and the
 TUI builds its tenant list from that one account. If the last sign-in was an
 account that can see a single tenant, such as a customer-issued one, the tenant
 list has nothing to offer and a scan starts in that tenant without asking. When
-two or more accounts are saved, the **Live**, **FTKLocal**, and **Local customer
-hub** windows therefore ask which account to use before the TUI starts. The one used last is marked.
+two or more accounts are saved, the **Live** and **Local customer hub** windows
+therefore ask which account to use before the TUI starts. The one used last is marked.
 Enter a number, or `Q` to cancel. Enter alone doesn't pick one, because the
 account is meant to be a choice, not a default. The TUI then shows that
 account's tenants as usual, and you pick the one to scan there.
@@ -148,47 +151,27 @@ demo never asks because it doesn't use Azure. If you run
 `.\Start-AzureToolLauncher.ps1 -Tool FinOps` in your own terminal, the choice
 lasts for that terminal session.
 
-## Optional FTKLocal
-
-Leave `FTKLocalScript = ''` if you do not use local demos. To enable it, point
-the setting at an existing `Start-DemoEnvironment.ps1` installation with
-`Start-LocalHubTUI.ps1` and `Setup-LocalFinOpsHub.ps1` beside it. These scripts
-are **not bundled here**. `FinOpsToolkitRoot` is passed explicitly as
-`-RepoRoot`, so FTKLocal does not use its author-specific default.
-
-The existing FTKLocal scripts require the **`src\powershell` source layout**
-(`src\powershell\Public\Start-FinOpsExplorer.ps1`), not the standalone
-preview layout. Continue using a compatible source installation for this option.
-If you only downloaded the standalone TUI, leave `FTKLocalScript` empty;
-the live TUI option works without FTKLocal. The launcher reports a layout error
-before starting Docker when this combination is incompatible.
-
-Follow that installation's prerequisite instructions (Docker Desktop with Linux
-containers, sufficient memory, and its data-ingestion dependencies). Selecting
-the demo can start Docker, download images and sample data, and create a local
-hub on first run. No rebuild/reset flag is added by this launcher.
-
-**This is not an offline-only or fully synthetic Azure session.** The existing
-FTKLocal setup serves synthetic hub cost data, but other scans and tenant
-selection can still access/show real Azure information. Verify the hub source
-in the TUI and limit scans according to your FTKLocal version before sharing
-your screen. Check that its sample dataset paths are correct on your machine.
-
 ## Optional synthetic demo
 
-Leave `FinOpsDemoScript = ''` if you don't have the FinOps Explorer demo
-harness. To enable it, point the setting at that harness's `Start-Demo.ps1`,
-with `_DemoAzureMocks.ps1`, `Public\Start-FinOpsMultitool.ps1`, and
-`Private\FinOpsMultitool` beside it. The harness is **not bundled here**.
+Leave `FinOpsDemoScript = ''` if you don't have the FinOps Explorer synthetic
+demo. To enable it, point the setting at the demo's `Start-Demo.ps1`. The
+launcher checks that `_DemoSafety.ps1`, `_FakeAzModules\Az.Accounts`,
+`Public\Start-FinOpsExplorer.ps1`, and `Private\FinOpsExplorer` are beside it.
+The demo is **not bundled here**. An older demo folder that still has the
+Multitool layout (`_DemoAzureMocks.ps1`, `Start-FinOpsMultitool.ps1`) is
+reported as missing files.
 
-The harness runs its own copy of the TUI with stand-in Az modules and invented
-"Contoso Demo" data. The launcher doesn't isolate it from Azure; that depends on
-the harness itself. It doesn't use
-`FinOpsToolkitRoot`, and the launcher clears inherited `FINOPS_HUB_KUSTO_URI`
-and `FINOPS_HUB_KUSTO_DB` overrides for the run, the same as the live option.
-The launcher only starts the harness; its menus, data, and reports come from
-the harness version you installed. Check its DEMO MODE banner before sharing
-your screen.
+The demo runs its own copy of FinOps Explorer with stand-in Az modules and
+invented Contoso data. Its `Start-Demo.ps1` keeps it off Azure, not the
+launcher: it won't start when the real Az modules are already loaded or when
+its safety check finds a network call that can still run, and it turns off
+module autoloading for the run so the real Az modules and a saved sign-in can't
+load. The launcher doesn't ask which Azure account to use, doesn't use
+`FinOpsToolkitRoot`, and clears inherited `FINOPS_HUB_KUSTO_URI` and
+`FINOPS_HUB_KUSTO_DB` overrides for the run, the same as the live option.
+Menus, data, and reports come from the demo version you installed; its reports
+go under `%LOCALAPPDATA%\FinOpsToolkit\ExplorerDemo`. Check its DEMO banner
+before sharing your screen.
 
 ## Optional local customer hub
 
@@ -196,8 +179,8 @@ Leave `LocalHubScript = ''` if you don't load customer exports into a hub on
 this computer. To enable it, point the setting at an existing
 `Start-LocalHub.ps1`, with `Initialize-LocalHub.ps1`,
 `Repair-FinOpsHubLocalCostPolicy.ps1`, and `Import-FinOpsHubLocalCsv.ps1` beside
-it. These scripts are **not bundled here**. They need Docker Desktop with Linux
-containers.
+it. These scripts are **not bundled here**. They need WSL containers (`wslc`,
+which comes with WSL 2.9.3 or later) or Docker.
 
 Each customer gets a hub of their own: a folder under
 `%USERPROFILE%\finops-local-hub\<customer>` and a container named
@@ -210,7 +193,9 @@ When you select the option, its window:
 1. Lists the customers that already have a hub, or takes a new customer's name.
 2. Asks which Azure account to use, the same as the live option.
 3. Starts that customer's hub and stops any other customer's hub on the same
-   port. A new customer's first start sets up the hub, which downloads the FinOps
+   port. Only one launcher window can run a local customer hub at a time, so
+   a second window says so and starts nothing until the first one closes. A new
+   customer's first start sets up the hub, which downloads the FinOps
    toolkit release files and takes a few minutes.
 4. Loads the export runs in the customer's `exports` folder that aren't loaded
    yet. If the loader finds a problem, the window stops there and explains it.
@@ -241,7 +226,7 @@ execution policy or request elevation.
 ## Validation
 
 Tests use temporary stub tools; they do not authenticate, scan Azure, start
-Docker, or launch the real tools.
+containers, or launch the real tools.
 
 With Pester 5.x and PSScriptAnalyzer installed in PowerShell 7:
 

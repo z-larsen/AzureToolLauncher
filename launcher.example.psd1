@@ -5,9 +5,7 @@
     FinOpsToolkitRoot = '..\FinOps-Explorer'
     ResourceTaggerScript = '..\AzureResourceTagger\Start-ResourceTagger.ps1'
 
-    # Optional: full path to an existing FTKLocal Start-DemoEnvironment.ps1.
-    FTKLocalScript = ''
-    # Optional: full path to an existing FinOps Explorer demo harness Start-Demo.ps1.
+    # Optional: full path to a FinOps Explorer synthetic demo Start-Demo.ps1.
     FinOpsDemoScript = ''
     # Optional: full path to an existing Start-LocalHub.ps1, for customer exports loaded into a local hub.
     LocalHubScript = ''
